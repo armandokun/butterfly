@@ -289,9 +289,27 @@ private struct RecordingRow: View {
 private struct KeysPane: View {
     var body: some View {
         PageBody {
-            KeySection(title: "Gemini", footer: "Writes meeting notes and transcribes dictation. Get one at aistudio.google.com.", prompt: "AIza…",
-                       saved: Keychain.geminiKey != nil, save: Keychain.saveGemini)
-            Text("Keys are stored in your Keychain and never leave this Mac except to call their service.").secondaryText().padding(.horizontal, 4)
+            KeySection(title: "Gemini", footer: "Writes meeting notes and transcribes dictation. Get a key at aistudio.google.com, or paste the token your Gemini server gives you.",
+                       prompt: "AIza… or token", saved: Keychain.geminiKey != nil, save: Keychain.saveGemini)
+            GeminiServerSection()
+            Text("Keys are stored in your Keychain and never leave this Mac except to call their service (for Gemini, the server above).").secondaryText().padding(.horizontal, 4)
+        }
+    }
+}
+
+/// Optional: any https server that speaks the Gemini API, in Google's place. Empty = Google.
+private struct GeminiServerSection: View {
+    @AppStorage(GeminiServer.defaultsKey) private var server = ""
+    private var problem: String? { if case .failure(let f) = GeminiServer.resolve(server) { f.message } else { nil } }
+
+    var body: some View {
+        CardSection(title: "Gemini server", footer: problem ?? "Leave empty to use Google. Set it to use a company gateway, a proxy or a regional endpoint that speaks the Gemini API.") {
+            CardRow(title: "Address", last: true) {
+                HStack(spacing: 8) {
+                    if problem != nil { Tag(text: "Not valid", tint: Design.red) }
+                    SoftField(prompt: GeminiServer.google, text: $server).frame(width: 260)
+                }
+            }
         }
     }
 }

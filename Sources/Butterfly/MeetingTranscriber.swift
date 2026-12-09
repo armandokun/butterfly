@@ -4,7 +4,6 @@ import Foundation
 /// gemini-3.8-flash had the fewest errors (7.5% WER) and keeps English tech terms (OpenAI, deploy'inti).
 enum MeetingTranscriber {
     static let model = "gemini-3.8-flash"
-    private static let base = "https://generativelanguage.googleapis.com"
 
     struct Failure: LocalizedError { let message: String; var errorDescription: String? { message } }
 
@@ -179,7 +178,7 @@ enum MeetingTranscriber {
     /// Files API (resumable upload): meetings are far over the 20 MB inline limit.
     private static func upload(_ audio: URL, key: String) async throws -> (name: String, uri: String) {
         let data = try Data(contentsOf: audio)
-        var start = URLRequest(url: URL(string: "\(base)/upload/v1beta/files")!)
+        var start = URLRequest(url: URL(string: "\(try GeminiServer.base())/upload/v1beta/files")!)
         start.httpMethod = "POST"
         start.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         start.setValue("resumable", forHTTPHeaderField: "X-Goog-Upload-Protocol")
@@ -211,7 +210,7 @@ enum MeetingTranscriber {
 
     @discardableResult
     static func request(_ method: String, _ path: String, key: String, json: [String: Any]? = nil, timeout: TimeInterval = 60) async throws -> [String: Any] {
-        var r = URLRequest(url: URL(string: base + path)!, timeoutInterval: timeout)
+        var r = URLRequest(url: URL(string: try GeminiServer.base() + path)!, timeoutInterval: timeout)
         r.httpMethod = method
         r.setValue(key, forHTTPHeaderField: "x-goog-api-key")
         if let json { r.setValue("application/json", forHTTPHeaderField: "Content-Type"); r.httpBody = try JSONSerialization.data(withJSONObject: json) }
