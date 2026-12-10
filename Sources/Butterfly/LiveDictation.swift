@@ -32,7 +32,9 @@ final class LiveDictation: @unchecked Sendable {
 
     init(key: String, vocabulary: [String], manual: Bool) {
         self.manual = manual
-        var c = URLComponents(string: "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
+        let socketBase: String
+        do { socketBase = try GeminiServer.socketBase() } catch { fail(error.localizedDescription); return }
+        var c = URLComponents(string: "\(socketBase)/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")!
         c.queryItems = [.init(name: "key", value: key)]
         let t = URLSession.shared.webSocketTask(with: c.url!)
         t.maximumMessageSize = 16 << 20

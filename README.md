@@ -17,6 +17,8 @@ Requires macOS 26 or later. Updates install automatically (or menu bar icon → 
 
 Paste a **[Gemini](https://aistudio.google.com/apikey)** key in **Settings** (menu bar icon → Settings…). It's stored in your Keychain.
 
+If your team routes Gemini through its own gateway, proxy or regional endpoint, put its https address in **Settings → API Keys → Gemini server** and paste the token it gives you as the key. Meetings and dictation both use it; leave it empty to call Google directly.
+
 Add names and terms your team uses (people, clients, products) in **Settings → Vocabulary** so they're spelled right.
 
 ## Privacy
