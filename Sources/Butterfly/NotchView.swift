@@ -27,6 +27,7 @@ struct NotchView: View {
     /// Cards with their own height.
     private var cardHeight: CGFloat? {
         switch model.phase {
+        case .recap(_, _, let items): RecapCard.height(items: items.count)
         case .meetingPrompt, .recordingCard, .transcriptReady, .stopPrompt: 62
         default: nil
         }
@@ -82,7 +83,8 @@ struct NotchView: View {
                         compact.transition(.notch(expanded: false, lift: 0))
                     case .expanded:
                         Group {
-                            if case .meetingPrompt(let app) = model.phase { MeetingPromptCard(app: app, answer: model.answerMeeting) }
+                            if case .recap(let t, let r, let items) = model.phase { RecapCard(title: t, range: r, items: items) }
+                            else if case .meetingPrompt(let app) = model.phase { MeetingPromptCard(app: app, answer: model.answerMeeting) }
                             else if model.phase == .recordingCard, let r = model.recording { RecordingCard(recording: r, stop: model.stopRecording) }
                             else if case .stopPrompt(let app) = model.phase { StopPromptCard(app: app, since: model.recording?.since, answer: model.answerStop) }
                             else if case .transcriptReady(let t, let file) = model.phase { TranscriptReadyCard(title: t) { model.openTranscript(file) } }
@@ -200,7 +202,7 @@ struct NotchView: View {
                 .font(.system(size: 20)).foregroundStyle(.white.opacity(0.6))
         case .badge(let s, _, let tint):
             Image(systemName: s).font(.system(size: 18, weight: .semibold)).foregroundStyle(tint)
-        case .idle, .meetingPrompt, .recordingCard, .transcriptReady, .stopPrompt:
+        case .idle, .recap, .meetingPrompt, .recordingCard, .transcriptReady, .stopPrompt:
             EmptyView()
         }
     }
@@ -217,6 +219,7 @@ struct NotchView: View {
         case .system(_, let title, _): title
         case .message(let text): text
         case .badge(_, let text, _): text
+        case .recap(let t, _, _): t
         case .meetingPrompt: "Record this meeting?"
         case .recordingCard: "Recording"
         case .transcriptReady: "Transcript ready"
@@ -429,6 +432,110 @@ private struct Waveform: View {
         }
         .frame(height: maxHeight + 4)
         .animation(.easeOut(duration: 0.08), value: levels)
+    }
+}
+
+/// Notch card header: squircle icon tile, serif title over a gray line.
+private struct NotchCardHeader<Icon: View, Trailing: View>: View {
+    let title: String, subtitle: String
+    @ViewBuilder var icon: () -> Icon
+    @ViewBuilder var trailing: () -> Trailing
+    var body: some View {
+        HStack(spacing: 10) {
+            icon().frame(width: 32, height: 32)
+            VStack(alignment: .leading, spacing: 0) {
+                Text(title).displayText(16, color: .white)
+                Text(subtitle).font(.system(size: 11).monospacedDigit()).foregroundStyle(.white.opacity(0.5))
+            }
+            Spacer()
+            trailing().font(.system(size: 11, weight: .medium)).foregroundStyle(.white.opacity(0.45))
+        }
+    }
+}
+
+/// Brand stage recap card in the Notch: horizontal stacked stage progress bar + rows per design stage with time, share, and apps.
+private struct RecapCard: View {
+    let title: String
+    let range: String
+    let items: [NotchModel.RecapItem]
+
+    static let header: CGFloat = 34, bar: CGFloat = 12, row: CGFloat = 24, gap: CGFloat = 8
+    static func height(items: Int) -> CGFloat { header + bar + gap * 2 + CGFloat(items) * row + CGFloat(max(0, items - 1)) * 4 + 12 }
+
+    private func icon(_ app: String) -> NSImage? {
+        NSWorkspace.shared.runningApplications.first { $0.localizedName?.caseInsensitiveCompare(app) == .orderedSame }?.icon
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Self.gap) {
+            NotchCardHeader(title: title, subtitle: range) {
+                Image(systemName: "paintbrush.pointed.fill")
+                    .font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 32, height: 32)
+                    .background(LinearGradient(colors: [Design.pink, Design.violet], startPoint: .topLeading, endPoint: .bottomTrailing),
+                                in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            } trailing: {
+                Text("\(items.count) \(items.count == 1 ? "stage" : "stages")")
+            }
+            .frame(height: Self.header)
+
+            // Stacked stage distribution bar
+            GeometryReader { geo in
+                HStack(spacing: 2) {
+                    let active = items.filter { ($0.sharePercent ?? 0) > 0 }
+                    if active.isEmpty {
+                        ForEach(BrandStage.allCases) { st in
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(st.tint.opacity(0.35))
+                        }
+                    } else {
+                        ForEach(active.indices, id: \.self) { i in
+                            let it = active[i]
+                            let frac = max(0.04, CGFloat((it.sharePercent ?? 10) / 100.0))
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(it.stage?.tint ?? Design.pink)
+                                .frame(width: max(6, geo.size.width * frac - 2))
+                        }
+                    }
+                }
+            }
+            .frame(height: 6)
+
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(items.indices, id: \.self) { i in
+                    let it = items[i]
+                    HStack(spacing: 8) {
+                        Text(it.time)
+                            .font(.system(size: 12, weight: .medium).monospacedDigit()).foregroundStyle(.white.opacity(0.5))
+                            .frame(width: 38, alignment: .leading)
+                        ZStack {
+                            Rectangle().fill(.white.opacity(0.12)).frame(width: 1)
+                                .padding(.top, i == 0 ? Self.row / 2 : 0).padding(.bottom, i == items.count - 1 ? Self.row / 2 : 0)
+                            Circle().fill(it.stage?.tint ?? .white.opacity(0.7)).frame(width: 6, height: 6)
+                        }
+                        .frame(width: 8, height: Self.row + 4)
+                        Text(it.goal).font(.system(size: 13, weight: .medium)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.85)
+                        Spacer(minLength: 6)
+                        if let m = it.minutes, m > 0 {
+                            Text(m >= 60 ? "\(m / 60)h\(m % 60 >= 10 ? " \(m % 60)m" : "")" : "\(m)m")
+                                .font(.system(size: 11, weight: .medium).monospacedDigit()).foregroundStyle(.white.opacity(0.4))
+                        }
+                        HStack(spacing: -5) {
+                            ForEach(it.apps.prefix(4).indices, id: \.self) { j in
+                                if let img = icon(it.apps[j]) {
+                                    Image(nsImage: img).resizable().interpolation(.high).frame(width: 16, height: 16)
+                                        .zIndex(Double(-j))
+                                }
+                            }
+                        }
+                    }
+                    .frame(height: Self.row)
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 }
 

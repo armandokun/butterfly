@@ -116,6 +116,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let menu = NSMenu()
         menu.addItem(withTitle: "Settings…", action: #selector(openSettingsWindow), keyEquivalent: ",")
         menu.addItem(.separator())
+        let brandItem = NSMenuItem(title: "Brand Project", action: nil, keyEquivalent: "")
+        let brandSub = NSMenu(title: "Brand Project")
+        brandItem.submenu = brandSub
+        menu.addItem(brandItem)
+        self.brandMenuItem = brandItem
+        self.brandSubmenu = brandSub
+        menu.addItem(withTitle: "Show Brand Progress in Notch", action: #selector(showBrandRecapInNotch), keyEquivalent: "")
+        menu.addItem(withTitle: "Brand Workflow…", action: #selector(openBrandWorkflow), keyEquivalent: "")
+        menu.addItem(.separator())
         recordItem = menu.addItem(withTitle: "Record Meeting", action: #selector(toggleRecording), keyEquivalent: "")
         menu.addItem(withTitle: "Meeting Notes", action: #selector(openMeetings), keyEquivalent: "")
         menu.delegate = self
@@ -124,17 +133,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         update.target = updater
         update.isHidden = !Updates.bundled
         menu.addItem(withTitle: "Quit Butterfly", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        for i in menu.items where i.action != #selector(NSApplication.terminate(_:)) && i !== update { i.target = self }
+        for i in menu.items where i.action != #selector(NSApplication.terminate(_:)) && i !== update && i.submenu == nil { i.target = self }
         item.menu = menu
         statusItem = item
     }
 
     private var recordItem: NSMenuItem?
+    private var brandMenuItem: NSMenuItem?
+    private var brandSubmenu: NSMenu?
 
     @objc private func toggleRecording() { Meetings.shared.toggle() }
     @objc private func openMeetings() {
         UserDefaults.standard.set("meetings", forKey: "settingsPane")
         openSettingsWindow()
+    }
+    @objc private func openBrandWorkflow() {
+        UserDefaults.standard.set("brands", forKey: "settingsPane")
+        openSettingsWindow()
+    }
+    @objc private func showBrandRecapInNotch() {
+        model.showBrandRecap()
+    }
+    @objc private func selectBrandClient(_ sender: NSMenuItem) {
+        let store = BrandWorkflowStore.shared
+        store.pinnedClientId = sender.representedObject as? String
+    }
+    @objc private func selectBrandStage(_ sender: NSMenuItem) {
+        let store = BrandWorkflowStore.shared
+        if let raw = sender.representedObject as? String {
+            store.pinnedStage = BrandStage(rawValue: raw)
+        } else {
+            store.pinnedStage = nil
+        }
     }
 
     @objc private func openSettingsWindow() {
@@ -160,5 +190,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 extension AppDelegate: NSMenuDelegate {
     func menuWillOpen(_ menu: NSMenu) {
         recordItem?.title = Meetings.shared.recordingApp.map { "Stop Recording · \($0)" } ?? "Record Meeting"
+        let store = BrandWorkflowStore.shared
+        let clientLabel = store.pinnedClientId.flatMap { id in store.projects.first { $0.id == id }?.name }
+            ?? "Auto · \(store.activeClient?.name ?? "None")"
+        let stageLabel = store.activeStage?.shortTitle ?? "Idle"
+        brandMenuItem?.title = "Brand Project: \(clientLabel) · \(stageLabel)"
+
+        guard let sub = brandSubmenu else { return }
+        sub.removeAllItems()
+        let autoClient = NSMenuItem(title: "Auto-detect Client", action: #selector(selectBrandClient(_:)), keyEquivalent: "")
+        autoClient.target = self
+        autoClient.representedObject = nil
+        autoClient.state = store.pinnedClientId == nil ? .on : .off
+        sub.addItem(autoClient)
+        for p in store.projects where !p.archived {
+            let it = NSMenuItem(title: p.name, action: #selector(selectBrandClient(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = p.id
+            it.state = store.pinnedClientId == p.id ? .on : .off
+            sub.addItem(it)
+        }
+        sub.addItem(.separator())
+        let autoStage = NSMenuItem(title: "Auto-detect Stage", action: #selector(selectBrandStage(_:)), keyEquivalent: "")
+        autoStage.target = self
+        autoStage.representedObject = nil
+        autoStage.state = store.pinnedStage == nil ? .on : .off
+        sub.addItem(autoStage)
+        for st in BrandStage.allCases {
+            let it = NSMenuItem(title: st.title, action: #selector(selectBrandStage(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = st.rawValue
+            it.state = store.pinnedStage == st ? .on : .off
+            sub.addItem(it)
+        }
     }
 }

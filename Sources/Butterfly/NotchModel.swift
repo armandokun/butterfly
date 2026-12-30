@@ -11,10 +11,19 @@ final class NotchModel: ObservableObject {
         case system(symbol: String, title: String, detail: String?)
         case message(String)
         case badge(symbol: String, text: String, tint: Color)   // compact: icon left, short text right
+        case recap(title: String, range: String, items: [RecapItem]) // expanded: brand stage progress & recap
         case meetingPrompt(app: String)                         // expanded: "Record this meeting?" with buttons
         case recordingCard                                      // expanded on hover while recording: time + Stop
         case transcriptReady(title: String, file: URL)          // expanded: "Transcript ready" + Open
         case stopPrompt(app: String)                            // expanded: "Call ended?" · Keep / Stop
+    }
+    struct RecapItem: Equatable {
+        let time: String
+        let goal: String
+        let apps: [String]
+        let minutes: Int?
+        var stage: BrandStage? = nil
+        var sharePercent: Double? = nil
     }
     struct Recording: Equatable { let app: String; let since: Date }
 
@@ -104,6 +113,35 @@ final class NotchModel: ObservableObject {
         }
         Meetings.shared.start()
         Meetings.nameUntitledFolders()
+        ScreenMemory.shared.start()
+    }
+
+    /// Shows the 7-stage brand workflow recap card in the Notch for the active client project.
+    func showBrandRecap(clientId: String? = nil) {
+        let store = BrandWorkflowStore.shared
+        guard let client = clientId.flatMap({ id in store.projects.first { $0.id == id } }) ?? store.activeClient else {
+            notify(.system(symbol: "paintbrush.pointed.fill", title: "Brand Workflow", detail: "No active client brand project"), for: 4)
+            return
+        }
+        let rollup = store.recomputeRollup(for: client.id, entries: ScreenMemory.shared.allEntries)
+        let activeStages = rollup.stages.filter { $0.activeMinutes > 0 }
+        let shownStages = activeStages.isEmpty ? Array(rollup.stages.prefix(4)) : Array(activeStages.prefix(6))
+        let items: [RecapItem] = shownStages.map { s in
+            let pct = Int(s.shareOfTotalPercent.rounded())
+            let topApps = s.appBreakdown.sorted { $0.value > $1.value }.prefix(3).map(\.key)
+            return RecapItem(
+                time: "\(pct)%",
+                goal: s.stage.title,
+                apps: Array(topApps),
+                minutes: s.activeMinutes,
+                stage: s.stage,
+                sharePercent: s.shareOfTotalPercent
+            )
+        }
+        let subtitle = rollup.totalActiveMinutes > 0
+            ? String(format: "%.1fh tracked · %.1f switches/hr", rollup.totalHours, rollup.avgSwitchesPerHour)
+            : "Tracking 7 brand stages"
+        notify(.recap(title: client.name, range: subtitle, items: items), for: 9)
     }
 
     /// Must-see events (meeting recording): shown over anything except you dictating,

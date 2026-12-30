@@ -15,7 +15,7 @@ enum Cortex {
         set { UserDefaults.standard.set(Array(newValue), forKey: sentKey) }
     }
 
-    /// `butterfly://cortex?url=…&key=…`: save the connection, then send every past meeting.
+    /// `butterfly://cortex?url=…&key=…`: save the connection, then send every past meeting and brand audit.
     static func handle(_ url: URL) -> Bool {
         guard url.scheme == "butterfly", url.host == "cortex",
               let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -24,6 +24,20 @@ enum Cortex {
         Keychain.saveCortex(url: endpoint, key: key)
         sent = []   // a new key may be a new workspace: send everything again (Cortex skips what it already has)
         sendAll()
+        return true
+    }
+
+    /// Sends a Markdown document (e.g. a brand workflow audit) directly to Cortex.
+    @discardableResult
+    static func sendDocument(id: String, title: String, markdown: String) async -> Bool {
+        guard let endpoint, let key = Keychain.cortexKey, markdown.count > 100 else { return false }
+        var r = URLRequest(url: endpoint, timeoutInterval: 60)
+        r.httpMethod = "POST"
+        r.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        r.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        r.httpBody = try? JSONSerialization.data(withJSONObject: ["id": id, "title": title, "text": markdown])
+        guard let (_, resp) = try? await URLSession.shared.data(for: r), let code = (resp as? HTTPURLResponse)?.statusCode, code < 300 else { return false }
+        sent.insert(id)
         return true
     }
 

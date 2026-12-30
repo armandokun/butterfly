@@ -15,7 +15,8 @@ struct SettingsView: View {
         [Page(id: "general", title: "General", icon: "gearshape.fill", tint: Design.slate),
          Page(id: "listening", title: "Listening", icon: "waveform", tint: Design.pink),
          Page(id: "vocabulary", title: "Vocabulary", icon: "character.book.closed.fill", tint: Design.orange)],
-        [Page(id: "meetings", title: "Meetings", icon: "video.fill", tint: Design.sky)],
+        [Page(id: "brands", title: "Brand Workflow", icon: "paintbrush.pointed.fill", tint: Design.pink),
+         Page(id: "meetings", title: "Meetings", icon: "video.fill", tint: Design.sky)],
         [Page(id: "keys", title: "API Keys", icon: "key.fill", tint: Design.orange),
          Page(id: "permissions", title: "Permissions", icon: "hand.raised.fill", tint: Design.sky)],
         [Page(id: "developer", title: "Diagnostics", icon: "hammer.fill", tint: Design.ink)],
@@ -29,6 +30,7 @@ struct SettingsView: View {
                 switch current.id {
                 case "listening": ScrollView { ListeningPane() }
                 case "vocabulary": VocabularyPane()
+                case "brands": ScrollView { BrandWorkflowPane() }
                 case "meetings": ScrollView { MeetingsPane() }
                 case "keys": ScrollView { KeysPane() }
                 case "permissions": ScrollView { PermissionsPane() }
@@ -334,7 +336,7 @@ private struct PermissionsPane: View {
              granted: { SFSpeechRecognizer.authorizationStatus() == .authorized },
              request: { guard SFSpeechRecognizer.authorizationStatus() == .notDetermined else { return }
                         await withCheckedContinuation { c in SFSpeechRecognizer.requestAuthorization { _ in c.resume() } } }),
-        Item(title: "Screen Recording", why: "Recording call audio", pane: "Privacy_ScreenCapture",
+        Item(title: "Screen Recording", why: "Recording call audio and brand workflow stage tracking", pane: "Privacy_ScreenCapture",
              granted: { CGPreflightScreenCaptureAccess() }),
         Item(title: "Calendars", why: "Naming meeting recordings", pane: "Privacy_Calendars",
              granted: { EKEventStore.authorizationStatus(for: .event) == .fullAccess },
@@ -433,6 +435,359 @@ private struct VocabularyPane: View {
         let i = words.firstIndex { $0.id == id }.map { $0 + 1 } ?? words.count
         words.insert(w, at: i)
         focused = w.id
+    }
+}
+
+// MARK: - Brand Workflow
+
+private struct BrandWorkflowPane: View {
+    @ObservedObject private var store = BrandWorkflowStore.shared
+    @AppStorage("settingsPane") private var pane = "brands"
+    @State private var selectedClientId: String = ""
+    @State private var newClientName = ""
+    @State private var newClientKeywords = ""
+    @State private var editingKeywords = ""
+    @State private var screenEnabled = ScreenMemory.shared.enabled
+    @State private var screenCount = ScreenMemory.shared.count
+    @State private var screenBytes = ScreenMemory.diskUsage
+
+    private var activeProject: ClientBrandProject? {
+        store.projects.first { $0.id == selectedClientId } ?? store.activeClient
+    }
+
+    private var rollup: ClientBrandRollup? {
+        guard let p = activeProject else { return nil }
+        return store.rollups[p.id]
+    }
+
+    private var audit: BrandWorkflowAudit? {
+        guard let p = activeProject else { return nil }
+        return store.audits[p.id]
+    }
+
+    var body: some View {
+        PageBody {
+            // 1. Active Client Brand Selector & Keyword Rules
+            CardSection(
+                title: "Client Brand Project",
+                footer: "Butterfly matches window titles, file paths (AXDocument), and Figma pages against each client's keywords to attribute work across the 7 brand creation stages."
+            ) {
+                CardRow(title: "Selected client") {
+                    HStack(spacing: 8) {
+                        Picker("", selection: $selectedClientId) {
+                            ForEach(store.projects.filter { !$0.archived }) { p in
+                                Text(p.name).tag(p.id)
+                            }
+                        }
+                        .labelsHidden().glassPicker().frame(width: 200)
+                        .onChange(of: selectedClientId) { _, id in
+                            if let p = store.projects.first(where: { $0.id == id }) {
+                                editingKeywords = p.keywords.joined(separator: ", ")
+                                _ = store.recomputeRollup(for: id, entries: ScreenMemory.shared.allEntries)
+                            }
+                        }
+
+                        Button(store.pinnedClientId == selectedClientId ? "Pinned" : "Pin Active") {
+                            store.pinnedClientId = (store.pinnedClientId == selectedClientId) ? nil : selectedClientId
+                        }
+                        .buttonStyle(.puffy)
+                    }
+                }
+                if let p = activeProject {
+                    CardRow(title: "Matching keywords", subtitle: "Folder names, Figma file names, or client domain") {
+                        HStack(spacing: 8) {
+                            SoftField(prompt: "acme, acme_logo, project-aurora", text: $editingKeywords)
+                                .frame(width: 240)
+                                .onSubmit { saveKeywords(for: p) }
+                            Button("Save") { saveKeywords(for: p) }.buttonStyle(.puffy)
+                        }
+                    }
+                }
+                CardRow(title: "New client brand", last: true) {
+                    HStack(spacing: 8) {
+                        SoftField(prompt: "Client name", text: $newClientName).frame(width: 140)
+                        SoftField(prompt: "Keywords (comma-separated)", text: $newClientKeywords).frame(width: 175)
+                        Button {
+                            createClient()
+                        } label: {
+                            Label("Add", systemImage: "plus")
+                        }
+                        .buttonStyle(.puffyInk)
+                        .disabled(newClientName.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            }
+
+            // 2. 7-Stage Brand Creation Breakdown
+            if let p = activeProject {
+                let r = rollup ?? store.recomputeRollup(for: p.id, entries: ScreenMemory.shared.allEntries)
+                CardSection(
+                    title: "7-Stage Breakdown · \(p.name)",
+                    footer: "Tracks active creation (Figma, Illustrator, Photoshop, InDesign) vs. reference browsing (Pinterest, Are.na, browser), context switches per hour, and downstream stage regressions."
+                ) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(String(format: "%.1f hrs tracked (%dm)", r.totalHours, r.totalActiveMinutes))
+                                    .font(.system(size: 15, weight: .semibold))
+                                    .foregroundStyle(Design.ink)
+                                Text("Creation: \(r.focusedCreationMinutes)m · Reference: \(r.referenceMinutes)m · Rework/Revisions: \(r.totalReworkMinutes)m · \(String(format: "%.1f", r.avgSwitchesPerHour)) switches/hr")
+                                    .secondaryText(.system(size: 11.5))
+                            }
+                            Spacer()
+                            if let st = store.activeStage {
+                                Tag(text: st.shortTitle, tint: st.tint)
+                            }
+                        }
+
+                        // Stacked 7-stage bar
+                        GeometryReader { geo in
+                            HStack(spacing: 2) {
+                                let nonZero = r.stages.filter { $0.activeMinutes > 0 }
+                                if nonZero.isEmpty {
+                                    ForEach(BrandStage.allCases) { st in
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(st.tint.opacity(0.25))
+                                    }
+                                } else {
+                                    ForEach(nonZero) { s in
+                                        let frac = max(0.03, CGFloat(s.shareOfTotalPercent / 100.0))
+                                        RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                            .fill(s.stage.tint)
+                                            .frame(width: max(6, geo.size.width * frac - 2))
+                                    }
+                                }
+                            }
+                        }
+                        .frame(height: 10)
+                    }
+                    .padding(.horizontal, Design.pad)
+                    .padding(.vertical, 12)
+
+                    Rectangle().fill(Design.hairline).frame(height: 1)
+
+                    ForEach(Array(r.stages.enumerated()), id: \.element.id) { idx, s in
+                        BrandStageRow(metrics: s, last: idx == r.stages.count - 1)
+                    }
+                }
+
+                // 3. AI Workflow Optimization Engine
+                let isAnalyzing = store.analyzingClientIds.contains(p.id)
+                CardSection(
+                    title: "AI Workflow Optimizer",
+                    footer: "Gemini analyzes stage distribution, app-switching friction, reference drift, and revision regressions to recommend concrete workflow improvements and save hours on the next brand."
+                ) {
+                    if Keychain.geminiKey == nil {
+                        CardRow(title: "Needs a Gemini API key") {
+                            Button("Add Key") { pane = "keys" }.buttonStyle(.puffyInk)
+                        }
+                    }
+                    CardRow(
+                        title: audit == nil ? "Analyze \(p.name) workflow" : "Last analyzed \(audit!.generatedAt.formatted(date: .abbreviated, time: .shortened))",
+                        subtitle: audit.map { String(format: "Estimated savings: ~%.1f hrs/brand", $0.totalEstimatedHoursSaved) },
+                        last: audit == nil && store.analysisError == nil
+                    ) {
+                        HStack(spacing: 8) {
+                            if let mdPath = audit?.markdownPath {
+                                Button("Open Report") {
+                                    NSWorkspace.shared.open(URL(fileURLWithPath: mdPath))
+                                }
+                                .buttonStyle(.puffy)
+                            }
+                            if isAnalyzing {
+                                ProgressView().controlSize(.small).frame(width: 28)
+                            } else {
+                                Button {
+                                    Task { await store.analyzeWorkflow(for: p.id) }
+                                } label: {
+                                    Label(audit == nil ? "Optimize My Workflow with AI" : "Re-Analyze", systemImage: "sparkles")
+                                }
+                                .buttonStyle(.puffyInk)
+                                .disabled(Keychain.geminiKey == nil)
+                            }
+                        }
+                    }
+
+                    if let err = store.analysisError {
+                        CardRow(title: err, last: audit == nil) {
+                            Tag(text: "Error", tint: Design.red)
+                        }
+                    }
+
+                    if let audit {
+                        VStack(alignment: .leading, spacing: 12) {
+                            Text(audit.executiveSummary)
+                                .font(Design.body)
+                                .foregroundStyle(Design.ink)
+                                .fixedSize(horizontal: false, vertical: true)
+
+                            if !audit.bottlenecks.isEmpty {
+                                Text("Detected Bottlenecks")
+                                    .font(Design.label)
+                                    .foregroundStyle(Design.secondary)
+                                    .padding(.top, 4)
+
+                                ForEach(audit.bottlenecks) { b in
+                                    VStack(alignment: .leading, spacing: 3) {
+                                        HStack {
+                                            Text("\(b.stage) · \(b.headline)")
+                                                .font(.system(size: 12.5, weight: .semibold))
+                                                .foregroundStyle(Design.ink)
+                                            Spacer()
+                                            Tag(text: String(format: "~%.1fh impacted", b.hoursImpacted), tint: Design.orange)
+                                        }
+                                        Text(b.diagnosis)
+                                            .secondaryText(.system(size: 12))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(10)
+                                    .background(Design.mist.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+
+                            if !audit.prescriptions.isEmpty {
+                                Text("Time-Saving Prescriptions")
+                                    .font(Design.label)
+                                    .foregroundStyle(Design.secondary)
+                                    .padding(.top, 4)
+
+                                ForEach(audit.prescriptions) { pr in
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text(pr.title)
+                                                .font(.system(size: 13, weight: .semibold))
+                                                .foregroundStyle(Design.ink)
+                                            Spacer()
+                                            Tag(text: String(format: "Save ~%.1fh", pr.estimatedHoursSaved), tint: Design.green)
+                                        }
+                                        Text(pr.category)
+                                            .font(.system(size: 11, weight: .medium))
+                                            .foregroundStyle(Design.secondary)
+                                        Text(pr.action)
+                                            .secondaryText(.system(size: 12))
+                                            .fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(10)
+                                    .background(Design.mist.opacity(0.7), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                                }
+                            }
+                        }
+                        .padding(Design.pad)
+                    }
+                }
+            }
+
+            // 4. Screen Capture & Privacy Controls
+            CardSection(
+                title: "Window Capture & Privacy",
+                footer: "Captures the active window every 4 seconds using on-device Vision OCR. Typed inputs, password fields, and card/IBAN numbers are masked with asterisks before OCR and storage."
+            ) {
+                CardRow(title: "Track brand stages from active windows") {
+                    InkToggle(isOn: $screenEnabled)
+                        .onChange(of: screenEnabled) {
+                            ScreenMemory.shared.enabled = screenEnabled
+                        }
+                }
+                CardRow(title: "\(screenCount) captures · \(ByteCountFormatter.string(fromByteCount: screenBytes, countStyle: .file))", last: true) {
+                    HStack(spacing: 8) {
+                        Button("Refresh Rollup") {
+                            store.recomputeAllRollups(from: ScreenMemory.shared.allEntries)
+                            refreshStats()
+                        }
+                        .buttonStyle(.puffy)
+                        Button("Clear History", role: .destructive) {
+                            ScreenMemory.shared.forgetAll()
+                            refreshStats()
+                        }
+                        .buttonStyle(.puffy)
+                    }
+                }
+            }
+        }
+        .onAppear {
+            if selectedClientId.isEmpty, let first = store.activeClient {
+                selectedClientId = first.id
+                editingKeywords = first.keywords.joined(separator: ", ")
+            }
+            store.recomputeAllRollups(from: ScreenMemory.shared.allEntries)
+            refreshStats()
+        }
+    }
+
+    private func createClient() {
+        let kws = newClientKeywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let p = store.addProject(name: newClientName, keywords: kws)
+        selectedClientId = p.id
+        editingKeywords = p.keywords.joined(separator: ", ")
+        newClientName = ""
+        newClientKeywords = ""
+    }
+
+    private func saveKeywords(for project: ClientBrandProject) {
+        var updated = project
+        let kws = editingKeywords.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        updated.keywords = kws.isEmpty ? [project.name.lowercased()] : kws
+        store.updateProject(updated)
+    }
+
+    private func refreshStats() {
+        screenEnabled = ScreenMemory.shared.enabled
+        screenCount = ScreenMemory.shared.count
+        screenBytes = ScreenMemory.diskUsage
+    }
+}
+
+private struct BrandStageRow: View {
+    let metrics: StageRollupMetrics
+    let last: Bool
+
+    private var topAppsSummary: String {
+        let top = metrics.appBreakdown.sorted { $0.value > $1.value }.prefix(3)
+        if top.isEmpty { return "No activity recorded yet" }
+        return top.map { "\($0.key) (\($0.value)m)" }.joined(separator: " · ")
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: metrics.stage.symbol)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .frame(width: 24, height: 24)
+                    .background(metrics.stage.tint, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text(metrics.stage.title)
+                            .font(Design.body)
+                            .foregroundStyle(Design.ink)
+                        if metrics.revisionLoopMinutes > 0 {
+                            Tag(text: "\(metrics.revisionLoopMinutes)m rework", tint: Design.red)
+                        }
+                    }
+                    Text("\(topAppsSummary) · \(String(format: "%.1f", metrics.contextSwitchesPerHour)) switches/hr")
+                        .secondaryText(.system(size: 11.5))
+                        .lineLimit(1)
+                }
+
+                Spacer(minLength: 12)
+
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(metrics.activeMinutes >= 60
+                         ? "\(metrics.activeMinutes / 60)h \(metrics.activeMinutes % 60)m"
+                         : "\(metrics.activeMinutes)m")
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(Design.ink)
+                    Text(String(format: "%.1f%% (target %.0f%%)", metrics.shareOfTotalPercent, metrics.stage.benchmarkSharePercent))
+                        .secondaryText(.system(size: 11))
+                }
+            }
+            .padding(.horizontal, Design.pad)
+            .frame(minHeight: 52)
+            if !last {
+                Rectangle().fill(Design.hairline).frame(height: 1).padding(.leading, Design.pad)
+            }
+        }
     }
 }
 
